@@ -333,6 +333,101 @@ export default function Prices() {
     return map;
   }, [requests]);
 
+  const totalExpertises = useMemo(
+    () =>
+      (priceList?.hospitals ?? []).reduce(
+        (acc, g) => acc + g.expertises.length,
+        0,
+      ),
+    [priceList],
+  );
+
+  /**
+   * Exporta a tabela inteira (todos os hospitais) como CSV.
+   *
+   * Feito no cliente porque `priceList` já tem tudo em memória — não
+   * vale uma rota nova no back só pra reemitir o mesmo payload.
+   *
+   * Três detalhes que são o que faz o arquivo abrir certo no Excel
+   * brasileiro, e não um amontoado numa coluna só:
+   * - separador `;` (o Excel em pt-BR espera isso, não vírgula);
+   * - decimal com vírgula, pra célula ser reconhecida como número;
+   * - BOM no início, senão acento vira caractere quebrado.
+   *
+   * Linha sem preço sai com células vazias, não com zero: zero seria
+   * lido como "plantão de graça" na planilha.
+   */
+  const exportarCSV = () => {
+    const grupos = priceList?.hospitals ?? [];
+    if (grupos.length === 0) return;
+
+    // Vírgula decimal e sem separador de milhar — com ponto de milhar
+    // o Excel lê "1.500" como mil e quinhentos inteiros em alguns
+    // locales e como 1,5 em outros.
+    const num = (v: number | undefined | null) =>
+      v == null ? '' : String(Number(v).toFixed(2)).replace('.', ',');
+
+    // `effective_from` vem como YYYY-MM-DD. Converter com `new Date`
+    // joga pra UTC e volta um dia atrás no fuso de Brasília, então
+    // quebramos a string na mão.
+    const dataBR = (iso: string | undefined | null) =>
+      iso ? iso.slice(0, 10).split('-').reverse().join('/') : '';
+
+    const escapar = (campo: string) =>
+      /[";\n]/.test(campo) ? `"${campo.replace(/"/g, '""')}"` : campo;
+
+    const cabecalho = [
+      'Hospital',
+      'Especialidade',
+      'Bruto DU',
+      'Bruto FDS',
+      'Líquido DU',
+      'Líquido FDS',
+      'Mensalista bruto',
+      'Mensalista líquido',
+      'Vigente desde',
+      'Versões',
+    ];
+
+    const linhas = grupos.flatMap(g =>
+      g.expertises.map(exp => {
+        const c = exp.current;
+        return [
+          g.hospital_name ?? '—',
+          exp.expertise_name,
+          num(c?.total_price),
+          num(c?.total_fds_price),
+          num(c?.doctor_price),
+          num(c?.doctor_fds_price),
+          num(c?.monthly_total_price),
+          num(c?.monthly_doctor_price),
+          dataBR(c?.effective_from),
+          String(exp.version_count),
+        ].map(campo => escapar(String(campo)));
+      }),
+    );
+
+    const csv = [cabecalho, ...linhas].map(l => l.join(';')).join('\r\n');
+
+    const nome = (current?.title ?? 'empresa')
+      .normalize('NFD')
+      .replace(/[̀-ͯ]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .toLowerCase();
+
+    const url = URL.createObjectURL(
+      new Blob([`﻿${csv}`], { type: 'text/csv;charset=utf-8;' }),
+    );
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `precos-${nome}-${todayISO()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+
+    toast.success(`${linhas.length} linha(s) exportada(s).`);
+  };
+
   // ── Render ────────────────────────────────────────────────────────
 
   if (!current) {
@@ -370,6 +465,22 @@ export default function Prices() {
         {/* ════════════ TAB 0: TABELA DE PREÇOS ════════════ */}
         {tab === 0 && (
           <Box>
+            {/* Exportar fica fora do accordion de propósito: o arquivo
+                leva todos os hospitais, não o que estiver aberto. */}
+            {totalExpertises > 0 && (
+              <Stack direction="row" justifyContent="flex-end" mb={1.5}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<DownloadIcon />}
+                  onClick={exportarCSV}
+                  sx={{ textTransform: 'none' }}
+                >
+                  Exportar CSV
+                </Button>
+              </Stack>
+            )}
+
             {loadingPrices && !priceList && (
               <Stack gap={1}>
                 {[0, 1, 2].map(i => (
